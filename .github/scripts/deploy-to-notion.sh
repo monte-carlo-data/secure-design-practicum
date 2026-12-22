@@ -161,6 +161,7 @@ convert_markdown_to_notion_blocks() {
     # Basic markdown to Notion blocks conversion
     # This is a simplified version - you might want to use a more sophisticated converter
     python3 -c "
+import os
 import json
 import re
 
@@ -451,12 +452,15 @@ def markdown_to_notion_blocks(markdown_content):
                         }
                     })
             
-        # Images ![alt](url) - only external URLs work in Notion
+        # Images ![alt](url): external URLs become external image blocks; a local
+        # path that exists relative to the markdown file becomes a _local_image
+        # sentinel that resolve_local_images() uploads through the Notion
+        # File Upload API before the page is written.
         elif re.match(r'^!\[.*?\]\(.*?\)$', line):
             img_match = re.match(r'^!\[(.*?)\]\((.*?)\)$', line)
             if img_match:
                 img_url = img_match.group(2)
-                # Skip local/relative paths - Notion only supports external URLs
+                local_path = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath('$markdown_file')), img_url))
                 if img_url.startswith('http://') or img_url.startswith('https://'):
                     blocks.append({
                         'object': 'block',
@@ -465,6 +469,12 @@ def markdown_to_notion_blocks(markdown_content):
                             'type': 'external',
                             'external': {'url': img_url}
                         }
+                    })
+                elif os.path.isfile(local_path) and os.path.splitext(local_path)[1].lower() in ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'):
+                    blocks.append({
+                        'object': 'block',
+                        'type': '_local_image',
+                        '_local_image': {'path': local_path, 'alt': img_match.group(1) or os.path.basename(local_path)}
                     })
                 else:
                     # Render as a note that the image is local-only
@@ -620,13 +630,66 @@ print(json.dumps({'children': blocks}))
 }
 
 # Update Notion page
+resolve_local_images() {
+    # Replace _local_image sentinel blocks with Notion file_upload image blocks.
+    # Single-part upload: POST /file_uploads, then POST /file_uploads/{id}/send
+    # with the file as multipart form data (20 MiB limit per file). On any
+    # failure the block degrades to the same callout the converter used before.
+    local blocks_file="$1"
+    local count
+    count=$(jq '[.children[] | select(.type == "_local_image")] | length' "$blocks_file")
+    [ "$count" = "0" ] && return 0
+    log "Uploading $count local image(s) to Notion..."
+    local i
+    for i in $(jq -r '.children | to_entries[] | select(.value.type == "_local_image") | .key' "$blocks_file"); do
+        local path alt name mime
+        path=$(jq -r ".children[$i]._local_image.path" "$blocks_file")
+        alt=$(jq -r ".children[$i]._local_image.alt" "$blocks_file")
+        name=$(basename "$path")
+        case "${name##*.}" in
+            png) mime="image/png" ;; jpg|jpeg) mime="image/jpeg" ;; gif) mime="image/gif" ;;
+            webp) mime="image/webp" ;; svg) mime="image/svg+xml" ;; *) mime="application/octet-stream" ;;
+        esac
+        local upload_id=""
+        local create_response
+        create_response=$(curl -s -X POST \
+            -H "Authorization: Bearer $NOTION_TOKEN" \
+            -H "Notion-Version: 2022-06-28" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -n --arg f "$name" --arg m "$mime" '{filename: $f, content_type: $m}')" \
+            "$NOTION_API_URL/file_uploads")
+        upload_id=$(echo "$create_response" | jq -r '.id // empty')
+        local status=""
+        if [ -n "$upload_id" ]; then
+            local send_response
+            send_response=$(curl -s -X POST \
+                -H "Authorization: Bearer $NOTION_TOKEN" \
+                -H "Notion-Version: 2022-06-28" \
+                -F "file=@$path;type=$mime" \
+                "$NOTION_API_URL/file_uploads/$upload_id/send")
+            status=$(echo "$send_response" | jq -r '.status // empty')
+        fi
+        local tmp
+        tmp=$(mktemp)
+        if [ "$status" = "uploaded" ]; then
+            log "Uploaded $name ($upload_id)"
+            jq --arg id "$upload_id" --arg alt "$alt" ".children[$i] = {object: \"block\", type: \"image\", image: {type: \"file_upload\", file_upload: {id: \$id}, caption: [{type: \"text\", text: {content: \$alt}}]}}" "$blocks_file" > "$tmp"
+        else
+            warning "Could not upload $name to Notion (create: $(echo "$create_response" | jq -r '.message // .code // "no response"' | head -c 120)); leaving a note instead"
+            jq --arg alt "$alt" ".children[$i] = {object: \"block\", type: \"callout\", callout: {rich_text: [{type: \"text\", text: {content: (\"Image: \" + \$alt + \" (local file - upload to Notion failed)\")}}], icon: {type: \"emoji\", emoji: \"\\uD83D\\uDDBC\"}}}" "$blocks_file" > "$tmp"
+        fi
+        mv "$tmp" "$blocks_file"
+    done
+}
+
 update_notion_page() {
     local markdown_file="$1"
     local notion_page_id="$2"
 
     log "Converting markdown to Notion blocks for: $markdown_file"
     local blocks_file=$(convert_markdown_to_notion_blocks "$markdown_file")
-    
+    resolve_local_images "$blocks_file"
+
     log "Clearing existing page content..."
     # Paginate through all existing blocks and delete them. Child pages and
     # child databases are blocks of their parent too; deleting them would
@@ -641,6 +704,22 @@ update_notion_page() {
             -H "Notion-Version: 2022-06-28" \
             -H "Content-Type: application/json" \
             "$url")
+        # An error object (or a non-JSON body) has no .results; report Notion's own
+        # code and message instead of letting jq fail silently under set -e.
+        if ! echo "$page_response" | jq -e '.results | type == "array"' >/dev/null 2>&1; then
+            local err_code err_msg
+            err_code=$(echo "$page_response" | jq -r '.code // empty' 2>/dev/null || true)
+            err_msg=$(echo "$page_response" | jq -r '.message // empty' 2>/dev/null || true)
+            if [ -n "$err_code" ]; then
+                error "Notion API error reading page $notion_page_id: $err_code: $err_msg"
+            else
+                error "Unexpected Notion response reading page $notion_page_id: $(printf '%s' "$page_response" | head -c 300)"
+            fi
+            if [ "$err_code" = "object_not_found" ] || [ "$err_code" = "restricted_resource" ]; then
+                error "Connect the deploy integration to this page in Notion: page menu (...) > Connections > add the integration that owns NOTION_TOKEN."
+            fi
+            return 1
+        fi
         local existing_blocks
         existing_blocks=$(echo "$page_response" | jq -r '.results[] | select(.type != "child_page" and .type != "child_database") | .id' 2>/dev/null)
         if [ -n "$existing_blocks" ]; then

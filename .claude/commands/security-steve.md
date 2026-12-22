@@ -549,8 +549,9 @@ After any review that returns **Required** or **Recommended**, offer:
 
 ### Slack notification
 
-Post to **#security-helpdesk** using the `mcp__slack__slack_post_message` tool (or equivalent
-send tool available in the Slack MCP).
+Draft the message in **#security-helpdesk** with `mcp__slack__slack_send_message_draft`, and tell
+the user the draft is waiting for them to send. Never send directly: a person sends every
+message that leaves this skill.
 
 If the Slack MCP is not authenticated (tool returns an auth error), tell the user and provide
 the message text to copy-paste manually into #security-helpdesk:
@@ -658,6 +659,6 @@ Session summary:
 - Quick check is for triage only — it is not a substitute for a full review.
 - Security Steve does not own TRACKING.md. For full SDD queue management, use `/sdd-review`.
 - PR fetching uses `gh api` — the user must be authenticated via `gh auth login`.
-- Slack notifications use `mcp__slack__slack_post_message`. The Slack MCP is registered but requires OAuth — if auth fails, provide copy-paste message text and direct the user to #security-helpdesk.
+- Slack notifications are drafts (`mcp__slack__slack_send_message_draft`) the user sends. The Slack MCP is registered but requires OAuth — if auth fails, provide copy-paste message text and direct the user to #security-helpdesk.
 - If the review surfaces a need to host or deploy an internal app, delegate to the `common`
   agent to route it correctly.

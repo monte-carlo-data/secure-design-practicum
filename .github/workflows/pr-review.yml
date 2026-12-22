@@ -108,6 +108,20 @@ jobs:
       run: |
         pip install anthropic==1.4.0 openai==3.41.0 requests notion-client PyYAML
 
+    # A short-lived App token for the reviewer's reads outside this repo. Optional: when
+    # the App secrets are absent the step fails soft and the fallbacks below apply.
+    - name: Mint cross-repo token
+      id: app-read-token
+      continue-on-error: true
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ secrets.SECURITY_GITHUB_APP_ID }}
+        private-key: ${{ secrets.SECURITY_GITHUB_APP_PRIVATE_KEY }}
+        owner: ${{ github.repository_owner }}
+        permission-contents: read
+        # A dispatch can target another repo's PR; reading it needs this.
+        permission-pull-requests: read
+
     - name: Run PR Security Review
       env:
         ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -116,7 +130,12 @@ jobs:
         # Odd PRs are reviewed by OpenAI: called direct with this key when no proxy is configured.
         OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
-        GITHUB_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN != '' && secrets.SOURCE_REPO_TOKEN || github.token }}
+        # Reads the PR and posts comments with this repo's own token, never a shared PAT
+        # (same split as pr-review-reusable.yml). Reads outside this repo (the risk
+        # register's accepted risks, CONTEXT_REPOS) use the short-lived App token, with
+        # SOURCE_REPO_TOKEN as the fallback.
+        GITHUB_TOKEN: ${{ github.token }}
+        CROSS_REPO_READ_TOKEN: ${{ steps.app-read-token.outputs.token || (secrets.SOURCE_REPO_TOKEN != '' && secrets.SOURCE_REPO_TOKEN) || github.token }}
         PR_REVIEW_URL: ${{ inputs.pr_review_url || steps.config.outputs.pr_review_url }}
         NOTION_SDD_URL: ${{ inputs.notion_sdd_url || steps.config.outputs.notion_sdd_url }}
         REPO_FULL_NAME: ${{ github.repository }}

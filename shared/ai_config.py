@@ -370,9 +370,12 @@ def create_message(client: Any, **kwargs: Any) -> Any:
     """client.messages.create(**kwargs), streamed; returns the final Message.
 
     Warns on stderr when stop_reason is max_tokens — the reply is empty or
-    truncated and callers should treat it as unusable.
+    truncated and callers should treat it as unusable. A request carrying
+    ``betas`` (e.g. the server-side refusal fallback) goes to the beta
+    endpoint, as in stream_json_reply.
     """
-    with client.messages.stream(**kwargs) as stream:
+    stream_fn = client.beta.messages.stream if "betas" in kwargs else client.messages.stream
+    with stream_fn(**kwargs) as stream:
         message = stream.get_final_message()
     if message.stop_reason == "max_tokens":
         print(

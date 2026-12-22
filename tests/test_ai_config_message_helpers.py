@@ -98,6 +98,23 @@ def test_create_message_streams_and_passes_kwargs_through():
     assert client.kwargs == {"model": "m", "max_tokens": 64000, "messages": []}
 
 
+def test_create_message_sends_a_betas_request_to_the_beta_endpoint():
+    # betas (e.g. the server-side refusal fallback) need the beta endpoint, the
+    # same routing stream_json_reply does.
+    final = _message([_block("text", "ok")])
+    client = _FakeClient(final)
+    client.beta = types.SimpleNamespace(messages=types.SimpleNamespace(stream=client._stream))
+
+    def _standard(**_k):
+        raise AssertionError("betas went to the standard endpoint")
+
+    client.messages = types.SimpleNamespace(stream=_standard)
+    out = ai.create_message(client, model="m", max_tokens=10, messages=[],
+                            betas=["b"], fallbacks="default")
+    assert out is final
+    assert client.kwargs.get("fallbacks") == "default"
+
+
 def test_create_message_warns_when_the_output_budget_ran_out(capsys):
     ai.create_message(_FakeClient(_message([_block("thinking")], "max_tokens")),
                       model="m", max_tokens=10, messages=[])

@@ -14,6 +14,11 @@ on:
         required: false
         default: false
         type: boolean
+      file:
+        description: 'Deploy one mapped markdown file (repo path, e.g. guides/example.md)'
+        required: false
+        default: ''
+        type: string
 
 # One deploy at a time. Two runs racing on the same page each clear it and then
 # append their own copy, which duplicates the page content. Queue rather than
@@ -48,7 +53,22 @@ jobs:
 
     - name: Check for mapped markdown changes
       id: check_changes
+      env:
+        DISPATCH_FILE: ${{ inputs.file }}
       run: |
+        # Redeploy one page without a content change. The path must be a mapped file;
+        # it is read from env, never interpolated into the script.
+        if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$DISPATCH_FILE" ]; then
+          if grep -v '^[[:space:]]*#' .github/notion-mappings.txt | cut -d'=' -f1 | grep -Fxq -- "$DISPATCH_FILE" && [ -f "$DISPATCH_FILE" ]; then
+            echo "changes=true" >> "$GITHUB_OUTPUT"
+            echo "changed_files=$DISPATCH_FILE" >> "$GITHUB_OUTPUT"
+            echo "Manual single-file deployment: $DISPATCH_FILE"
+            exit 0
+          fi
+          echo "::error::$DISPATCH_FILE is not a mapped markdown file in .github/notion-mappings.txt"
+          exit 1
+        fi
+
         if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force_all_pages }}" = "true" ]; then
           echo "changes=true" >> $GITHUB_OUTPUT
           echo "changed_files=all" >> $GITHUB_OUTPUT

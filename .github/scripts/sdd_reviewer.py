@@ -118,7 +118,8 @@ class NotionReader:
         if resp.status_code == 404:
             print(f"Error: Notion page not found (404). Make sure the page exists and the integration has been added as a connection.")
             print(f"  Page ID: {page_id}")
-            print(f"  To fix: Open the page in Notion > click '...' > Connections > add your integration")
+            print("  To fix: Open the page in Notion > click '...' > Connections >"
+                  " add your integration, then re-run")
             sys.exit(1)
         if resp.status_code == 401:
             print(f"Error: Notion token is invalid or expired (401). Check the NOTION_TOKEN secret.")
@@ -586,7 +587,9 @@ class SDDReviewer:
 
     def __init__(self):
         self.anthropic_client = ai_config.make_client("claude")
-        self.github_token = os.getenv("GITHUB_TOKEN")
+        # PR comments need a token that can write them. When GITHUB_TOKEN is a
+        # read-only cross-repo token, the workflow passes its own token here.
+        self.github_token = os.getenv("PR_COMMENT_TOKEN") or os.getenv("GITHUB_TOKEN")
         self.repo_name = os.getenv("REPO_FULL_NAME", "")
         self.pr_number = os.getenv("PR_NUMBER", "")
 
@@ -821,7 +824,7 @@ Format your entire response as JSON:
     "likelihood": 3,
     "impact": 4,
     "risk_score": 12,
-    "intake_note": "What the doc author should do next — informational only, not a blocker. Intake is a Security Linear ticket, never a Slack post — for Required with risk_score >= {CRITICAL_RISK_THRESHOLD} a ticket is filed automatically, so say to track it in the Security team's Triage queue in Linear; for Required below that no ticket is filed, so say to answer the questions on the review and open a ticket in that queue if they want Security involved; for Recommended they may open one. Slack (#security-helpdesk) is for questions only. Otherwise, proceed without security review."
+    "intake_note": "What the doc author should do next — informational only, not a blocker. Intake is a Security ticket, never a Slack channel post — for Required with risk_score >= {CRITICAL_RISK_THRESHOLD} a ticket is filed automatically, so say to track it in the Security team's Triage queue in Linear; for Required below that no ticket is filed, so say to answer the questions on the review and, if they need Security to act or it is time-sensitive, open a ticket in that queue with the doc link and due date; for Recommended they may do the same. Never point the author to a Slack channel. Otherwise, proceed without security review."
   },
   "questions": [
     {
@@ -916,25 +919,29 @@ Format your entire response as JSON:
                 "for this SDD; the team picks it up from there before implementation proceeds. "
                 "Track it on the ticket — no need to post anywhere."
             )
-            ask_suffix = " and reference the ticket."
+            act_line = (
+                "> If the due date or impact changes, add it to the ticket."
+            )
         else:
             ticket_line = (
                 f"The risk score is below the Critical threshold ({CRITICAL_RISK_THRESHOLD}/25), so "
-                "no Security ticket is filed automatically. Work through the questions below; if you "
-                "want Security involved, open one in the Security team's Linear queue."
+                "no Security ticket is filed automatically. Work through the questions below."
             )
-            ask_suffix = "."
+            act_line = (
+                "> **Need Security to act, or is it time-sensitive?** Open a ticket in the Security "
+                "team's Linear queue with the doc link, what you need and the due date. "
+                "A Slack channel post or a mention does not reach the queue."
+            )
         involvement_banners = {
             "Required": (
                 f"> **SECURITY REVIEW: REQUIRED** — {ticket_line}\n"
                 ">\n"
-                "> Have a question, or is this time-sensitive? Ask in #security-helpdesk"
-                f"{ask_suffix}"
+                f"{act_line}"
             ),
             "Recommended": (
                 "> **SECURITY REVIEW: RECOMMENDED** — Not a blocker. If you want a lightweight review, "
-                "open a ticket in the Security team's Linear queue; for a quick question, ask in "
-                "#security-helpdesk."
+                "open a ticket in the Security team's Linear queue with the doc link; file a question "
+                "there too."
             ),
             "Not Required": "> **SECURITY REVIEW: NOT REQUIRED** — This design does not meet the criteria for Security team involvement.",
         }
@@ -1094,9 +1101,41 @@ Format your entire response as JSON:
             print("Posted review to job summary")
 
 
+def required_env(sdd_markdown_path: str) -> List[str]:
+    """Env vars the run needs. A markdown SDD needs no Notion token."""
+    required = ["ANTHROPIC_API_KEY", "NOTION_SDD_URL"]
+    if not sdd_markdown_path:
+        required.append("NOTION_TOKEN")
+    return required
+
+
+def read_sdd_markdown(path: str) -> tuple:
+    """Read an SDD exported to markdown, for pages the integration can't read.
+
+    Returns (title, content). The title is the first '# ' heading. Exits non-zero when
+    the file is missing or empty, the same as an unreadable Notion page.
+    """
+    filepath = Path(path)
+    if not filepath.is_file():
+        print(f"Error: SDD markdown file not found: {path}")
+        sys.exit(1)
+    content = filepath.read_text(encoding="utf-8", errors="ignore")
+    if not content.strip():
+        print(f"Error: SDD markdown file is empty: {path}")
+        sys.exit(1)
+    title = "Untitled"
+    for line in content.splitlines():
+        if line.startswith("# "):
+            title = line[2:].strip()
+            break
+    return title, content
+
+
 def main():
+    sdd_markdown_path = os.getenv("SDD_MARKDOWN_PATH", "")
+
     # Validate required env vars
-    required = ["ANTHROPIC_API_KEY", "NOTION_TOKEN", "NOTION_SDD_URL"]
+    required = required_env(sdd_markdown_path)
     missing = [v for v in required if not os.getenv(v)]
     if missing:
         print(f"Error: Missing required environment variables: {', '.join(missing)}")
@@ -1113,15 +1152,20 @@ def main():
     risk_register_repo = os.getenv("RISK_REGISTER_REPO", "")
 
     # Initialize components
-    notion = NotionReader(os.getenv("NOTION_TOKEN", ""))
     reviewer = SDDReviewer()
     github_token = os.getenv("GITHUB_TOKEN", "")
 
-    # 1. Read SDD from Notion
-    print(f"Reading SDD from Notion: {notion_url}")
-    page_id = notion.extract_page_id(notion_url)
-    sdd_title = notion.get_page_title(page_id)
-    sdd_content = notion.get_page_content(page_id)
+    # 1. Read the SDD: from a markdown export when given (the page owner hasn't
+    # connected the integration), otherwise from Notion.
+    if sdd_markdown_path:
+        print(f"Reading SDD from markdown export: {sdd_markdown_path} (Notion page: {notion_url})")
+        sdd_title, sdd_content = read_sdd_markdown(sdd_markdown_path)
+    else:
+        notion = NotionReader(os.getenv("NOTION_TOKEN", ""))
+        print(f"Reading SDD from Notion: {notion_url}")
+        page_id = notion.extract_page_id(notion_url)
+        sdd_title = notion.get_page_title(page_id)
+        sdd_content = notion.get_page_content(page_id)
 
     if not sdd_content.strip():
         print("Error: SDD page appears to be empty")

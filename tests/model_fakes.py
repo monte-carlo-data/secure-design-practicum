@@ -45,9 +45,11 @@ def install_anthropic_stub() -> types.ModuleType:
     return mod
 
 
-def reply(stop_reason: str, text: str = ""):
-    """One model attempt: what it streamed and why it stopped."""
-    return ("reply", stop_reason, text)
+def reply(stop_reason: str, text: str = "", served_by: str | None = None):
+    """One model attempt: what it streamed and why it stopped. ``served_by`` makes the
+    reply look answered by Anthropic's server-side refusal fallback: the message names
+    that model and usage.iterations carries a fallback_message entry."""
+    return ("reply", stop_reason, (text, served_by))
 
 
 def raise_(exc: BaseException):
@@ -56,8 +58,8 @@ def raise_(exc: BaseException):
 
 
 class _FakeStream:
-    def __init__(self, stop_reason: str, text: str):
-        self._stop, self._text = stop_reason, text
+    def __init__(self, stop_reason: str, text: str, served_by: str | None = None):
+        self._stop, self._text, self._served_by = stop_reason, text, served_by
 
     def __enter__(self):
         return self
@@ -75,7 +77,12 @@ class _FakeStream:
             output_tokens=1000, output_tokens_details=types.SimpleNamespace(thinking_tokens=900)
         )
         content = [types.SimpleNamespace(type="text", text=self._text)]
-        return types.SimpleNamespace(stop_reason=self._stop, usage=usage, content=content)
+        msg = types.SimpleNamespace(stop_reason=self._stop, usage=usage, content=content)
+        if self._served_by:
+            msg.model = self._served_by
+            usage.iterations = [types.SimpleNamespace(type="message"),
+                                types.SimpleNamespace(type="fallback_message")]
+        return msg
 
 
 class FakeClient:
@@ -96,4 +103,5 @@ class FakeClient:
         kind, a, b = self._script.pop(0)
         if kind == "raise":
             raise a
-        return _FakeStream(a, b)
+        text, served_by = b if isinstance(b, tuple) else (b, None)
+        return _FakeStream(a, text, served_by)

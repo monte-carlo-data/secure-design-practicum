@@ -33,7 +33,13 @@ on:
         description: 'Notion integration token'
         required: true
       SOURCE_REPO_TOKEN:
-        description: 'GitHub token with access to <organization>/security (for fetching deploy scripts)'
+        description: 'GitHub token with access to <organization>/security (for fetching deploy scripts). Fallback only: prefer the App secrets below'
+        required: false
+      SECURITY_GITHUB_APP_ID:
+        description: 'GitHub App id; with the private key it mints a short-lived read token for the security repo'
+        required: false
+      SECURITY_GITHUB_APP_PRIVATE_KEY:
+        description: 'GitHub App private key — paired with SECURITY_GITHUB_APP_ID'
         required: false
     outputs:
       deployed-count:
@@ -51,6 +57,9 @@ permissions:
 jobs:
   deploy-to-notion:
     runs-on: ubuntu-latest
+    # `secrets` can't be referenced in a step `if:`, only in with/env/run.
+    env:
+      HAS_SECURITY_APP_TOKEN: ${{ secrets.SECURITY_GITHUB_APP_ID != '' && secrets.SECURITY_GITHUB_APP_PRIVATE_KEY != '' }}
     outputs:
       deployed-count: ${{ steps.deploy.outputs.deployed-count }}
       deploy-status: ${{ steps.status.outputs.result }}
@@ -61,12 +70,26 @@ jobs:
       with:
         fetch-depth: 2
 
+    # A short-lived App token, scoped to the security repo and contents:read,
+    # in place of a shared long-lived PAT. SOURCE_REPO_TOKEN stays as a fallback
+    # for callers that do not pass the App secrets.
+    - name: Mint security repo read token
+      id: security-token
+      if: ${{ env.HAS_SECURITY_APP_TOKEN == 'true' }}
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ secrets.SECURITY_GITHUB_APP_ID }}
+        private-key: ${{ secrets.SECURITY_GITHUB_APP_PRIVATE_KEY }}
+        owner: <organization>
+        repositories: security
+        permission-contents: read
+
     - name: Checkout security scripts
       uses: actions/checkout@v7
       with:
         repository: <organization>/security
         ref: ${{ inputs.security-ref }}
-        token: ${{ secrets.SOURCE_REPO_TOKEN != '' && secrets.SOURCE_REPO_TOKEN || github.token }}
+        token: ${{ steps.security-token.outputs.token || (secrets.SOURCE_REPO_TOKEN != '' && secrets.SOURCE_REPO_TOKEN) || github.token }}
         path: .security
         sparse-checkout: |
           .github/scripts/deploy-to-notion.sh

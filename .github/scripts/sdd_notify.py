@@ -3,8 +3,10 @@
 Security Review — notification step.
 
 Reads the review output JSON and automatically:
-  1. Posts a Slack message to #security-helpdesk when SLACK_WEBHOOK_URL is set
-     and involvement is Required or Recommended.
+  1. Posts an FYI Slack message to the channel behind SLACK_WEBHOOK_URL when it
+     is set and involvement is Required or Recommended. The message is not an
+     intake path: it points authors at the ticket or at your security intake
+     path, never at the thread.
   2. Creates an unassigned Linear triage ticket in the Security team when
      LINEAR_API_KEY is set and involvement is Required AND the finding is
      Critical (see is_critical). Sub-threshold Required reviews still post to
@@ -85,26 +87,25 @@ def post_slack(webhook_url: str, result: dict, review_url: str, run_url: str, ti
     criteria_text = "\n".join(f"• {c}" for c in criteria) if criteria else ""
     color = "#eb5757" if rec == "Required" else "#f2c94c"
 
-    # Clear action line at the top. Intake is the Linear ticket, not this channel —
-    # a thread here scrolls away unowned, so point reviewers at the queue and keep
-    # Slack for questions.
+    # Clear action line at the top. Intake is the ticket, not this channel — a thread
+    # here scrolls away unowned, so point people at the filed ticket or at the
+    # security intake path, which opens one.
     if rec == "Required" and ticket:
         action = (
             ":rotating_light: *Action required:* A ticket is in the "
             f"{_queue_link('Security Triage queue')} — "
-            "assign it there before implementation proceeds. This post is FYI; questions welcome in-thread."
+            "assign it there before implementation proceeds. This post is FYI; put questions on the ticket."
         )
     elif rec == "Required":
         action = (
             ":eyes: *Review required — below the Critical ticket threshold, so no Linear ticket was created.* "
-            "Details are in the PR comment; open a "
-            f"{_queue_link('Security ticket')} if you want Security involved."
+            "Details are in the review comment. If Security needs to act, use your security intake "
+            "path with the link, what's needed and the due date; it opens the ticket."
         )
     else:
         action = (
-            ":eyes: *FYI — no action needed.* Open a "
-            f"{_queue_link('Security ticket')} if you want a lightweight "
-            "async review, or ask in-thread."
+            ":eyes: *FYI — no action needed.* For a lightweight async review, use your security intake "
+            f"path with the link; for a question, file it in the {_queue_link('Security queue')}."
         )
 
     title_link = f"<{review_url}|{title}>" if review_url else title

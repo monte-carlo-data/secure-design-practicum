@@ -162,12 +162,55 @@ def test_refusal_fails_closed_without_retrying(pr, monkeypatch):
 
 
 def test_output_budget_leaves_room_for_thinking_and_json(pr, monkeypatch):
-    # The review goes through ai_config.complete, so there is no Anthropic-only
-    # server-side refusal fallback here; the budget must be well above the 32k
-    # that thinking alone can exhaust.
+    # The budget must be well above the 32k that thinking alone can exhaust.
     _, c = _run(pr, monkeypatch, [fakes.reply("end_turn", VALID_FENCED)])
     req = c.calls[0]
     assert req.get("max_tokens", 0) >= 64000
+
+
+def test_claude_review_asks_for_the_server_side_refusal_fallback(pr, monkeypatch):
+    # A safety-classifier refusal is re-run server-side on the Claude model the
+    # API routes that category to (same vendor, so the no-cross-vendor rule
+    # holds). Without it a refusal on a benign diff goes straight to Required.
+    _, c = _run(pr, monkeypatch, [fakes.reply("end_turn", VALID_FENCED)])
+    req = c.calls[0]
+    assert req.get("fallbacks") == "default"
+    assert pr.ai_config.REFUSAL_FALLBACK_BETA in (req.get("betas") or [])
+    assert c.endpoints == ["beta"], "the fallback request goes to the beta endpoint"
+    _, c = _run(pr, monkeypatch, [fakes.reply("max_tokens", ""), fakes.reply("end_turn", VALID_FENCED)])
+    assert all(call.get("fallbacks") == "default" for call in c.calls), "the overrun retry keeps the fallback"
+
+
+def _run_served_by(pr, monkeypatch, verdict_text, served_by):
+    client = fakes.FakeClient([fakes.reply("end_turn", verdict_text, served_by=served_by)])
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    monkeypatch.setattr(pr.ai_config, "make_client", lambda *_a, **_k: client)
+    monkeypatch.setattr(pr.ai_config.time, "sleep", lambda *_a, **_k: None)
+    return pr.call_reviewer("prompt", 2)
+
+
+def test_fallback_verdict_is_floored_at_recommended(pr, monkeypatch):
+    # A diff author can trip the classifier on purpose to move the review onto
+    # the fallback model, so a fallback-written verdict is never "Not Required":
+    # it is floored at Recommended, and the model that actually answered is reported.
+    r, _prov, served = _run_served_by(pr, monkeypatch, VALID_FENCED, "claude-opus-4-8")
+    assert _rec(r) == "Recommended"
+    assert any("fallback" in t.lower() for t in r["security_involvement"].get("trigger_criteria", [])), \
+        "the floor says why"
+    assert served == "claude-opus-4-8", "the reported model is the one that answered"
+
+
+def test_fallback_required_verdict_stays_required(pr, monkeypatch):
+    req_verdict = dict(VALID, security_involvement={"recommendation": "Required", "risk_score": 9})
+    r, _prov, _m = _run_served_by(
+        pr, monkeypatch, "```json\n" + json.dumps(req_verdict) + "\n```", "claude-opus-4-8")
+    assert _rec(r) == "Required"
+
+
+def test_primary_model_verdict_is_not_floored(pr, monkeypatch):
+    r, _ = _run(pr, monkeypatch, [fakes.reply("end_turn", VALID_FENCED)])
+    assert _rec(r) == "Not Required"
 
 
 def test_code_fence_inside_json_string_still_parses(pr, monkeypatch):

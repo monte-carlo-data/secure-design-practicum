@@ -115,7 +115,7 @@ jobs:
       if: ${{ env.HAS_SECURITY_APP_TOKEN == 'true' }}
       uses: actions/create-github-app-token@v3
       with:
-        app-id: ${{ secrets.SECURITY_GITHUB_APP_ID }}
+        client-id: ${{ secrets.SECURITY_GITHUB_APP_ID }}
         private-key: ${{ secrets.SECURITY_GITHUB_APP_PRIVATE_KEY }}
         owner: <organization>
         repositories: security
@@ -146,7 +146,20 @@ jobs:
 
     - name: Install dependencies
       run: |
-        pip install anthropic==1.4.0 requests notion-client PyYAML
+        pip install anthropic==2.6.0 requests notion-client PyYAML
+
+    # A short-lived App token for reads outside this repo, in place of a shared
+    # long-lived PAT. SOURCE_REPO_TOKEN stays as the fallback when the App
+    # secrets are not set.
+    - name: Mint cross-repo token
+      id: app-read-token
+      continue-on-error: true
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ secrets.SECURITY_GITHUB_APP_ID }}
+        private-key: ${{ secrets.SECURITY_GITHUB_APP_PRIVATE_KEY }}
+        owner: <organization>
+        permission-contents: read
 
     - name: Run SDD Security Review
       env:
@@ -154,7 +167,7 @@ jobs:
         # Optional AI proxy base URL (repo var); empty = direct to Anthropic.
         ANTHROPIC_BASE_URL: ${{ vars.ANTHROPIC_BASE_URL }}
         NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
-        GITHUB_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN != '' && secrets.SOURCE_REPO_TOKEN || github.token }}
+        GITHUB_TOKEN: ${{ steps.app-read-token.outputs.token || (secrets.SOURCE_REPO_TOKEN != '' && secrets.SOURCE_REPO_TOKEN) || github.token }}
         NOTION_SDD_URL: ${{ inputs.notion-sdd-url }}
         SOURCE_REPOS: ${{ inputs.source-repos }}
         SOURCE_FILE_PATTERNS: ${{ inputs.source-file-patterns }}

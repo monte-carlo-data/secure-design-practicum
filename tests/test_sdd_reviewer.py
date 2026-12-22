@@ -159,3 +159,46 @@ def test_prompt_states_the_critical_threshold_rule(sdd, reviewer):
     assert f"risk_score >= {sdd.CRITICAL_RISK_THRESHOLD}" in prompt
     assert "for Required a ticket is filed automatically" not in prompt
     assert "{CRITICAL_RISK_THRESHOLD}" not in prompt
+
+
+# --- an SDD exported to markdown reviews without Notion access ---------------
+
+def test_markdown_sdd_takes_its_title_from_the_first_heading(sdd, tmp_path):
+    md_path = tmp_path / "sdd.md"
+    md_path.write_text("<!-- export note -->\n\n# SDD: Example\n\n## Overview\nBody text.\n",
+                       encoding="utf-8")
+    title, content = sdd.read_sdd_markdown(str(md_path))
+    assert title == "SDD: Example"
+    assert "Body text." in content and "## Overview" in content  # the whole file
+
+
+def test_markdown_sdd_with_no_heading_is_untitled(sdd, tmp_path):
+    (tmp_path / "untitled.md").write_text("Just text.\n", encoding="utf-8")
+    title, _ = sdd.read_sdd_markdown(str(tmp_path / "untitled.md"))
+    assert title == "Untitled"
+
+
+@pytest.mark.parametrize("name", ["missing.md", "empty.md"])
+def test_unreadable_or_empty_markdown_sdd_exits_non_zero(sdd, tmp_path, name):
+    (tmp_path / "empty.md").write_text("  \n", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc_info:
+        sdd.read_sdd_markdown(str(tmp_path / name))
+    assert exc_info.value.code not in (0, None)
+
+
+def test_notion_token_is_not_required_when_the_sdd_comes_from_markdown(sdd):
+    assert "NOTION_TOKEN" not in sdd.required_env(sdd_markdown_path="x.md")
+    assert "NOTION_TOKEN" in sdd.required_env(sdd_markdown_path="")
+
+
+# --- PR comments use the workflow's own token --------------------------------
+
+def test_pr_comments_use_pr_comment_token_not_the_read_only_token(sdd, monkeypatch):
+    # GITHUB_TOKEN can be a read-only cross-repo App token, so PR comments must
+    # use the workflow's own token or they 403.
+    monkeypatch.setattr(sdd.ai_config, "make_client", lambda *_a, **_k: fakes.FakeClient([]))
+    monkeypatch.setenv("GITHUB_TOKEN", "app-read-token")
+    monkeypatch.setenv("PR_COMMENT_TOKEN", "workflow-token")
+    assert sdd.SDDReviewer().github_token == "workflow-token"
+    monkeypatch.delenv("PR_COMMENT_TOKEN")
+    assert sdd.SDDReviewer().github_token == "app-read-token"

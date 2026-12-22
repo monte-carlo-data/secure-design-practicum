@@ -1,9 +1,10 @@
 ---
 name: sdd-review
 description: >
-  Security review workflow for Notion design documents (SDDs). Manages the review
-  queue and TRACKING.md. Use when: "let's review some SDDs", "what SDDs are pending?",
-  "run the sdd review". Accepts a Notion URL.
+  Security review workflow for Notion design documents (SDDs) and product requirement
+  documents (PRDs). Manages the review queue and TRACKING.md. Use when: "let's review
+  some SDDs", "what SDDs are pending?", "run the sdd review", "review this PRD".
+  Accepts a Notion URL or a Linear ticket.
 context: fork
 ---
 
@@ -12,6 +13,10 @@ context: fork
 This skill automates the Security team's SDD review process: surfacing pending reviews,
 applying involvement criteria, guiding through each review interactively, updating the
 tracking log, and optionally notifying Security via Slack or Linear.
+
+A review checks the document against what exists (Step 3B) before it asks anything, and it
+shares its questions where the author works (Step 5B). The same steps review a PRD; Step 3B
+says what to skip when there is no code yet.
 
 The canonical tracking file is: `reviews/TRACKING.md`
 
@@ -69,6 +74,10 @@ When the skill is invoked, classify the argument (if any) by URL type:
   - If the user chooses **Q**: proceed to Step 1 and Step 2 as normal to show the queue.
 
 Do not load TRACKING.md or show the queue before the user has indicated they want to browse it.
+
+**A PRD is reviewed the same way.** When the page is a product requirements document (its title
+or first lines say PRD, product brief or requirements, and it has no implementation section),
+say so in the summary, run every step, and follow the PRD notes in Step 3B and Step 5B.
 
 ---
 
@@ -152,6 +161,54 @@ When the user selects an SDD:
 3. If fetch fails (404, missing connection), tell the user and ask them to either paste the SDD content directly, or skip this SDD.
 
 Display a short summary of what was fetched (title + first 2-3 paragraphs).
+
+---
+
+## Step 3B — Check the document against what exists
+
+A design document says what the author intends. Before writing a question, read what exists and
+note where it differs. This step is what finds a production change the document does not
+mention, a credential with more scopes than the document lists, or code that was never pushed.
+
+**Read; do not ask.** Do not ask the author for a branch, a scope list or a status. Read it with
+the tools below. If it cannot be read, record it under "Could not verify" (Step 4, Part C).
+Everything in this step is read-only.
+
+Run these in parallel:
+
+1. **Linked pages.** Fetch every Notion page the document links to (test notes, requirements,
+   earlier reviews). Read the page's comments as well as its text.
+2. **The Linear project.** Find the project or tickets the document names. List every ticket in
+   the project and read each description and its comments. Look for decisions made after the
+   document's last edit, tickets closed with a different outcome than the document states, and
+   work the document says is done that the ticket says is not.
+3. **Code.** For each repository, branch and pull request the document names, check with `gh`
+   whether it exists, its state and its last commit. Read the diff of any open pull request.
+   Search the organization for the feature's identifiers (query names, flags, config keys) to
+   find code the document does not mention. A branch that is not on GitHub cannot be reviewed:
+   say so, and do not repeat the document's claims about it as findings.
+4. **Sensors.** Use whatever read-only access you have to the systems the design touches, each
+   with a narrow question. If you run read-only sub-agents or MCP servers for these, start the
+   ones that fit:
+   - your SaaS-posture tool for a SaaS application, an OAuth client or a non-human identity
+   - your SIEM for whether the design's logs and audit events reach your detections
+   - your cloud provider's APIs for secrets, roles, buckets and network paths the document names
+   - your data-security tool for whether a datastore the design touches holds sensitive data
+5. **Existing access to the same system.** Search for other credentials and tools that already
+   read or write the system the design depends on. They are part of the design's trust boundary
+   even when the document does not list them.
+
+**For a PRD,** skip item 3 when no code exists yet, and say so. Items 1, 2, 4 and 5 still apply:
+they show what the product would connect to and what already reaches it.
+
+Give the user a short table before Step 4:
+
+| Claim in the document | What we found | Source |
+|---|---|---|
+| "The setting stays off in production" | A pull request turns it on, changed after the document's last edit | the pull request |
+
+Use three outcomes: **matches**, **differs** and **could not verify**. Carry every "differs" and
+"could not verify" row into the questions and the gaps in Step 4.
 
 ---
 
@@ -300,6 +357,10 @@ Every question must map to a specific gap from the lens analysis — no generic 
 **Gaps Summary** — a bulleted list of the most important unanswered checklist items the
 team should address before or during implementation.
 
+**Could not verify** — what Step 3B could not read, and why: code that is not pushed, a system
+no sensor reaches, a page that returned an error. A reader must be able to tell which parts of
+the review rest on the document alone.
+
 Ask the user:
 
 > "Does this assessment look right? You can adjust the involvement level or flag anything
@@ -436,9 +497,18 @@ Use this structure for the file:
 ## Gaps Summary
 
 <gaps summary from Part C>
+
+---
+
+## Diagram
+
+![<one-line description>](./<review-name>.drawio.png)
+
+Editable source: [<review-name>.drawio](./<review-name>.drawio). <ASCII version in a fenced text block>
 ```
 
-Show the user the file path and content before writing.
+Show the user the file path and content before writing. The diagram the `## Diagram` section
+points at is built in Part D, before the commit in Part C.
 
 ### Part A.5 — Write the carry-forward design findings
 
@@ -498,6 +568,7 @@ If yes:
 1. Stage the files:
    - `reviews/<slug>/review.md` (if written)
    - `reviews/<slug>/design-findings.md` (if written — the carry-forward artifact)
+   - `reviews/<slug>/<review-name>.drawio` and `.drawio.png` (Part D)
    - `reviews/TRACKING.md`
 2. Propose a commit message: `sec: add security review for <SDD Name>`
 3. Show the user the exact files being committed and the message, and confirm before running.
@@ -506,16 +577,96 @@ If yes:
 
 If push fails (e.g. no upstream, auth error), surface the error clearly and suggest the user push manually.
 
-### Part D — Optional: push architecture diagram to Lucid
+### Part D — Architecture diagram (draw.io)
 
-If the review was run via the GitHub Actions pipeline, the pipeline produces a
-`sdd_review_architecture.drawio` artifact in the Actions run. Ask the user:
+Every saved review ships a diagram. Build it to
+[`guides/Architecture Diagram Convention.md`](../../guides/Architecture%20Diagram%20Convention.md):
+trust zones as groups, the pipeline palette (red boundary, orange high-risk flow, blue component,
+green control), a mechanism label on every connection, findings and conditions pinned to the
+component they apply to, and a legend with owners.
 
-> "Do you have the `.drawio` architecture diagram from the Actions run? I can push it to
-> Lucid so it's accessible to the team alongside this review. Paste the file path or
-> contents and I'll import it using the Lucid MCP."
+1. **Start from the pipeline artifact when there is one.** If the SDD review ran in GitHub
+   Actions, download `sdd_review_architecture.drawio` from the run
+   (`gh run download <run-id> -n sdd-review-results`) and bring it to the convention. Otherwise
+   generate the XML from a throwaway script under `/tmp` (not committed).
+2. Save it as `reviews/<slug>/<review-name>.drawio` next to `review.md`.
+3. Export the PNG at 2× (`drawio -x -f png -s 2 -p 1 -o <name>.drawio.png <name>.drawio`), crop
+   each region (`sips` on macOS, or any image tool), and look at the crops. Fix overflowing text,
+   wrapped titles and labels that land on boxes, then re-export. Do not ship a diagram you have
+   not looked at.
+4. Write the `## Diagram` section in `review.md`: the PNG, a link to the `.drawio`, and an ASCII
+   version (120 columns at most) for terminals and PR comments.
+5. Stage both files with the review in Part C.
 
-Use the Lucid MCP to import the diagram if the user provides it.
+Lucid is optional. If the user wants the diagram in Lucid, add a row to
+`.github/lucidchart-mappings.txt` or import it with the Lucid MCP; neither is part of the default
+flow.
+
+---
+
+## Step 5B — Share the review with the author
+
+The review is useful to the author only where they will see it: on the page they wrote and on
+the ticket they follow. Security gives guidance and recommendations. The decisions stay with the
+team that owns the design, so never write "Security decides" or "our decision", even when the
+document asks Security to decide.
+
+Ask the user:
+
+> "Share this with the author?
+> - [C] Inline questions on the Notion page
+> - [T] A guidance summary on the Linear ticket
+> - [B] Both
+> - [N] Neither"
+
+### Inline questions on the Notion page
+
+Write one question per STRIDE category that applies (Spoofing, Tampering, Repudiation,
+Information disclosure, Denial of service, Elevation of privilege). A category may have two
+questions when two separate things are at stake; drop a category with nothing to ask.
+
+Each question:
+
+- starts with the category name, then a colon
+- is one or two sentences a person outside Engineering can read: no code names, no acronyms
+  beyond the ones on the page, no explanation of the risk model
+- is written as a shared problem, with "we" and "could we", and never "you must"
+- is anchored on the sentence of the document it is about, quoted exactly
+
+Show the user a table of anchor and comment text, and post only after a yes. Then post each
+question as an inline comment on its anchor sentence, with the Notion connector when it can
+anchor a comment on selected text, or otherwise by driving a signed-in browser (for example
+through a Playwright MCP). Do a dry run first that confirms every anchor is found on the page,
+then the real run. The comments post under the user's name and notify the author. Read them
+back with the Notion connector and report the count. If the session is not signed in, stop and
+tell the user; do not post the questions another way without asking.
+
+### Guidance summary on the Linear ticket
+
+Post one comment on the review's Security ticket with `mcp__linear__save_comment`. Show the text
+first and post after a yes. Keep it short enough to read without scrolling, in plain language:
+
+```text
+**Security guidance, <date>**
+
+<One sentence on the design, and that what follows is guidance and recommendations; the
+decisions stay with <owning team>.>
+
+**What we looked at:** <sources read in Step 3B, and what could not be read>
+
+**What we recommend**
+1. **<Short action.>** <One or two sentences on why, in plain words.>
+2. ...
+
+**How Security can help:** <work Security can take on, offered and not promised>
+
+Our questions are on the document as inline comments.
+```
+
+Do not move the ticket's state, and do not comment on the author team's own tickets.
+
+**For a PRD,** the same two outputs apply. Questions are about what the product would let a
+person do and what it would connect to, since there is no implementation to point at.
 
 ---
 
@@ -531,8 +682,9 @@ If the involvement level is **Required** or **Recommended**, ask:
 
 ### Slack notification
 
-Post to **#security-helpdesk** using the `mcp__slack__slack_post_message` tool (or equivalent
-send tool available in the Slack MCP).
+Draft the message in **#security-helpdesk** with `mcp__slack__slack_send_message_draft` (or the
+equivalent draft tool in your Slack MCP), and tell the user the draft is waiting for them to
+send. The skill never sends to Slack directly: a person speaks in #security-helpdesk.
 
 If the Slack MCP is not authenticated (tool returns an auth error), tell the user and provide
 the message text to copy-paste manually into #security-helpdesk.
@@ -619,9 +771,11 @@ Session summary:
 - If the user says "skip" at any point, move to the next SDD without modifying the tracking file.
 - Sec Relevant column should be set to "Yes" if involvement is Required or Recommended, "No" if Not Required.
 - The review file path convention is `./reviews/<slug>/review.md`.
-- Slack notifications use `mcp__slack__slack_post_message`. If auth fails, provide copy-paste message text and direct the user to #security-helpdesk.
+- Slack notifications are drafts (`mcp__slack__slack_send_message_draft`) the user sends. If auth fails, provide copy-paste message text and direct the user to #security-helpdesk.
 - If the SDD describes an internal tool that needs hosting, delegate to the `common` agent
   to route it correctly.
+- Step 3B reads; it never asks the author for anything it can read with a tool.
+- Inline questions and the ticket summary are shown to the user before they are posted.
 
 ## Exception: SDD not in tracking file
 
