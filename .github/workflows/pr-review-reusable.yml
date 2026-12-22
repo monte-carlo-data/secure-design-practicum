@@ -148,7 +148,7 @@ jobs:
       if: ${{ env.HAS_SECURITY_APP_TOKEN == 'true' }}
       uses: actions/create-github-app-token@v3
       with:
-        app-id: ${{ secrets.SECURITY_GITHUB_APP_ID }}
+        client-id: ${{ secrets.SECURITY_GITHUB_APP_ID }}
         private-key: ${{ secrets.SECURITY_GITHUB_APP_PRIVATE_KEY }}
         owner: <organization>
         repositories: security
@@ -172,7 +172,9 @@ jobs:
         path: .security
         sparse-checkout: |
           .github/scripts/pr_reviewer.py
+          .github/scripts/pr_review_rounds.py
           .github/scripts/sdd_notify.py
+          .github/scripts/security_context.py
           shared/ai_config.py
           guides/owasp-guidance.md
         sparse-checkout-cone-mode: false
@@ -184,7 +186,20 @@ jobs:
 
     - name: Install dependencies
       run: |
-        pip install anthropic==1.4.0 openai==3.41.0 requests notion-client PyYAML
+        pip install anthropic==2.6.0 openai==3.74.1 requests notion-client PyYAML
+
+    # A short-lived App token for reads outside the caller's repo, in place of a
+    # shared long-lived PAT. SOURCE_REPO_TOKEN stays as the fallback for callers
+    # that do not pass the App secrets.
+    - name: Mint cross-repo token
+      id: app-read-token
+      continue-on-error: true
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ secrets.SECURITY_GITHUB_APP_ID }}
+        private-key: ${{ secrets.SECURITY_GITHUB_APP_PRIVATE_KEY }}
+        owner: <organization>
+        permission-contents: read
 
     - name: Run PR Security Review
       id: run-review
@@ -204,7 +219,16 @@ jobs:
         # Odd PRs: OpenAI direct when no proxy is configured.
         OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
-        GITHUB_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN != '' && secrets.SOURCE_REPO_TOKEN || github.token }}
+        # The reviewer reads the PR and posts its comments with the caller's own
+        # ephemeral github.token (pull-requests:write covers both). Never hand it
+        # a shared PAT: review comments would be posted as that PAT's identity,
+        # with whatever scope it carries.
+        GITHUB_TOKEN: ${{ github.token }}
+        # Reads outside the caller's repo (the risk register's accepted risks
+        # and CONTEXT_REPOS) need a cross-repo read token: the App token, then
+        # SOURCE_REPO_TOKEN. github.token is the last fallback and simply 404s
+        # those reads harmlessly.
+        CROSS_REPO_READ_TOKEN: ${{ steps.app-read-token.outputs.token || (secrets.SOURCE_REPO_TOKEN != '' && secrets.SOURCE_REPO_TOKEN) || github.token }}
         PR_REVIEW_URL: ${{ inputs.pr-review-url }}
         NOTION_SDD_URL: ${{ inputs.notion-sdd-url }}
         REPO_FULL_NAME: ${{ github.repository }}

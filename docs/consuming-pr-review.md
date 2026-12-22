@@ -38,8 +38,12 @@ Two traps that break callers:
 - **`SOURCE_REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}` does nothing useful.** It just renames your own
   ephemeral token, which still can't read the security repo → the script checkout 404s → no verdict →
   the run fails closed to `Required`. Don't pass `GITHUB_TOKEN` as `SOURCE_REPO_TOKEN`. The App
-  token handles the security-repo checkout; `SOURCE_REPO_TOKEN` is only for reading *your* private
-  `CONTEXT_REPOS`, and defaults to `github.token` when omitted.
+  token handles the security-repo checkout; `SOURCE_REPO_TOKEN` is only for reading *outside
+  your repo* (the risk register, `CONTEXT_REPOS`), and the review's reads and comments always use
+  your own `github.token`. A shared PAT is never the reviewer's posting identity.
+- **Don't put an admin-scope PAT in `SOURCE_REPO_TOKEN`.** The reviewer passes it to
+  `pr_reviewer.py` for cross-repo reads — a step that hands PR content to a model. If your repo
+  needs one, use a read-only fine-grained token scoped to the repos it must read.
 - **`ANTHROPIC_API_KEY` may not be an org secret.** Even with the checkout fixed, the reviewer aborts
   with "Missing required env var: ANTHROPIC_API_KEY" unless the key reaches your repo. Provision it
   as a repo secret, or as an org secret scoped to the repos that call the reusable.

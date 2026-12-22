@@ -12,6 +12,10 @@ on:
         description: 'Notion SDD page URL (required)'
         required: true
         type: string
+      sdd_markdown_path:
+        description: 'Markdown export of the SDD in this repo; read instead of Notion when the page owner has not connected the integration'
+        required: false
+        type: string
       source_repos:
         description: 'Source code repos (comma-separated, e.g. <organization>/repo1,<organization>/repo2)'
         required: false
@@ -77,7 +81,7 @@ jobs:
         out = os.environ['GITHUB_OUTPUT']
         with open(out, 'a') as gh:
             for key in [
-                'notion_sdd_url', 'source_repos', 'source_file_patterns',
+                'notion_sdd_url', 'sdd_markdown_path', 'source_repos', 'source_file_patterns',
                 'spec_markdown_path', 'architecture_diagram_path',
                 'security_concerns_path', 'platform_context_path',
                 'team_questions_path', 'skip_notifications',
@@ -93,7 +97,20 @@ jobs:
 
     - name: Install dependencies
       run: |
-        pip install anthropic==1.4.0 requests notion-client PyYAML
+        pip install anthropic==2.6.0 requests notion-client PyYAML
+
+    # A short-lived App token for reads outside this repo, in place of a shared
+    # long-lived PAT. SOURCE_REPO_TOKEN stays as the fallback when the App
+    # secrets are not set.
+    - name: Mint cross-repo token
+      id: app-read-token
+      continue-on-error: true
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ secrets.SECURITY_GITHUB_APP_ID }}
+        private-key: ${{ secrets.SECURITY_GITHUB_APP_PRIVATE_KEY }}
+        owner: <organization>
+        permission-contents: read
 
     - name: Run SDD Security Review
       env:
@@ -101,8 +118,9 @@ jobs:
         # Optional AI proxy base URL (repo var); empty = direct to Anthropic.
         ANTHROPIC_BASE_URL: ${{ vars.ANTHROPIC_BASE_URL }}
         NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
-        GITHUB_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN != '' && secrets.SOURCE_REPO_TOKEN || github.token }}
+        GITHUB_TOKEN: ${{ steps.app-read-token.outputs.token || (secrets.SOURCE_REPO_TOKEN != '' && secrets.SOURCE_REPO_TOKEN) || github.token }}
         NOTION_SDD_URL: ${{ inputs.notion_sdd_url || steps.config.outputs.notion_sdd_url }}
+        SDD_MARKDOWN_PATH: ${{ inputs.sdd_markdown_path || steps.config.outputs.sdd_markdown_path }}
         SOURCE_REPOS: ${{ inputs.source_repos || steps.config.outputs.source_repos }}
         SOURCE_FILE_PATTERNS: ${{ inputs.source_file_patterns || steps.config.outputs.source_file_patterns }}
         SPEC_MARKDOWN_PATH: ${{ inputs.spec_markdown_path || steps.config.outputs.spec_markdown_path }}
@@ -111,6 +129,7 @@ jobs:
         PLATFORM_CONTEXT_PATH: ${{ inputs.platform_context_path || steps.config.outputs.platform_context_path }}
         TEAM_QUESTIONS_PATH: ${{ inputs.team_questions_path || steps.config.outputs.team_questions_path }}
         RISK_REGISTER_REPO: <organization>/risk-register
+        PR_COMMENT_TOKEN: ${{ github.token }}
         REPO_FULL_NAME: ${{ github.repository }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: |

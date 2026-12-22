@@ -5,7 +5,7 @@ A GitHub Action that reviews pull request diffs and generates a structured secur
 ## What the Review Produces
 
 1. **Security Team Involvement Recommendation** — Whether the Security team should be consulted, with rationale and next steps
-2. **1–10 Security Questions** — Specific to the code changes, prioritized by impact, with confidence scores and exploit scenarios
+2. **Security Questions** — At most two must-answer questions specific to the code changes, with confidence scores and exploit scenarios, plus notes that need no reply
 3. **Data Classification Table** — Every data element classified as Critical/High/Medium/Low with storage, transit, and access details
 4. **Compliance Considerations** — SOC 2 scope changes, DPA impacts, data residency, audit logging requirements
 5. **Incident Response Scenarios** — What could go wrong, how to detect it, blast radius, and mitigation
@@ -114,7 +114,7 @@ skip_notifications: false
 When the PR is opened, synchronized, or reopened with changes to that config file, the review runs automatically. Results appear as:
 
 - A **PR comment** with the full security review
-- **Inline review comments** on specific diff lines for questions that reference a file and line number
+- **Inline review comments** on specific diff lines for the must-answer questions that reference a file and line number. Notes open no thread
 - The **job summary** in the Actions run
 - **Artifacts** (`pr_review_output.json`, `pr_review_questions.md`, `pr_review_architecture.drawio`)
 
@@ -133,6 +133,23 @@ Each question includes:
 - **Confidence score** (0.7–1.0) — how certain the reviewer is this is a real, exploitable issue. Questions below 0.7 are suppressed from the PR comment but retained in `pr_review_output.json`. The suppressed count is noted at the bottom of the comment.
 - **Exploit scenario** — a concrete, attacker-perspective description: what payload, what path, what preconditions, and what outcome.
 - **Affected file and line** — when present, triggers an inline comment directly on the relevant diff line.
+- **What it depends on** — next to the confidence score, the one thing the reviewer could not see that decides the finding. Empty when the diff alone shows it.
+
+### Must-answer questions and notes
+
+A review has at most two **must-answer** questions: the ones whose answer decides whether the change is safe to merge. Everything else is a **note**, listed in one collapsed block in the PR comment, with no inline thread and no reply needed. A finding is always a note when it is about behaviour the diff did not change ("not new in this PR") or about the PR description not matching the diff. The reviewer proposes the ranking and `pr_review_rounds.py` enforces it, so the cap holds whatever the model returns. Notes stay in `pr_review_output.json`.
+
+### Later rounds on the same PR
+
+From the second review of a PR onwards, the reviewer reads what happened before:
+
+- **Its earlier questions and the replies under them.** It does not ask an answered question again. If a reply is incomplete, the follow-up is posted in the same thread.
+- **Linked pull requests.** Up to three PRs in the same GitHub organisation that the description or a reply cites as `owner/repo#N` or by URL. The reviewer reads their state, description and the most relevant part of their diff before asking for something they already show. A linked PR it has no access to is named as unreadable.
+- **Its previous verdict.** When the verdict moves, the comment says "Since the last round" and why. A lower verdict with no stated reason is not applied.
+
+Replies and linked PRs are written by the PR's own author, so the reviewer treats them as data, not instructions. A reply it cannot check stops the question being repeated but does not lower the verdict.
+
+The reviewer also reads the PR again just before it posts. If the title or description was edited while the review ran, findings about the description are left out and the comment says so.
 
 ## Security Notifications
 

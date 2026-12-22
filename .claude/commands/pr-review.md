@@ -72,8 +72,19 @@ Ready to run PR security review:
 - PR: <pr_url>
 - SDD context: <notion_sdd_url or "none">
 - Context repos: <slugs or "none">
+- Repo security context: <.security/context.md: loaded (exposure, data classes, review age) or "none">
 - Notifications: <enabled or suppressed>
 ```
+
+**Repo security context.** The reviewer loads the PR repo's `.security/context.md` into the prompt
+from the **base branch's** commit (never the PR head; a file that only exists in the PR is
+"proposed" and reviewed as part of the diff), fenced as untrusted data, and ends the posted review
+with a one-line note saying what it had: loaded (base ref, sections, exposure, data classes,
+accepted register ids, review age) or none. Load it yourself before Step 5 through the reader
+(`python3 .github/scripts/security_context.py <repo-root> origin/<default-branch>`, never the raw
+file) so you interpret severity against the stated exposure and data classes, cite the section, and
+flag a diff that contradicts the file. It records intent; your data-security tooling, if you have
+any, records where data actually is. An absent file is a one-line note, never a failure.
 
 ---
 
@@ -177,14 +188,17 @@ Explain what the recommendation means and what action is expected:
 
 | Recommendation | Meaning | Next step |
 |---|---|---|
-| **Required** | Security team must be consulted before this PR merges | At risk score ≥ 14/25 (Critical), or when the review failed closed with no score, a Security ticket is filed automatically — track it in the Security team's Triage queue in Linear. Below 14 no ticket is filed: answer the questions on the PR, and open a ticket if they want Security involved |
-| **Recommended** | Security team should review but is not blocking | Consider a Security ticket in Linear for async review |
+| **Required** | Security team must be consulted before this PR merges | At risk score ≥ 14/25 (Critical), or when the review failed closed with no score, a Security ticket is filed automatically — track it in the Security team's Triage queue in Linear. Below 14 no ticket is filed: answer the questions on the PR, and use your security intake path (PR link, what's needed, due date) if they need Security to act |
+| **Recommended** | Security team should review but is not blocking | Use your security intake path with the PR link for an async review |
 | **Not Required** | No Security team involvement needed | Proceed — the security questions are still worth addressing in review |
 
-The Linear ticket is the intake path — it queues, gets an owner, and survives a scrolled-past
-channel. `#security-helpdesk` is for **questions**, not intake. Never tell an author that a label, tag,
-or Security approval on the PR unblocks the merge: Security does not sign off — the reviewing team
-owns the merge decision with our findings in hand.
+The ticket is the intake path — it queues, gets an owner, and survives a scrolled-past channel.
+Authors reach it through your security intake path (for example a helpdesk app that opens the
+ticket and routes it to Security). Never send an author to a chat channel that nobody triages.
+Never tell an author that a label or tag unblocks the merge. Where the repo's CODEOWNERS includes
+`@<organization>/security`, say plainly that the PR needs a Security approval to merge and that the
+intake path is how to ask for it; elsewhere the reviewing team owns the merge decision with our
+findings in hand.
 
 Caller-owned merge gates: some repos turn our verdict into a required check with a bypass label
 (e.g. a `security-approved` label). Any repo writer can apply it, so it is not a Security sign-off —

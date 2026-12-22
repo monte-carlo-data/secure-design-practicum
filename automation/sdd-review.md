@@ -92,6 +92,8 @@ You need a Notion integration token so the action can read your SDD pages.
 7. **Share your SDD page with the integration:** Open the SDD page in Notion, click the `...` menu (top right), select **"Connections"**, and add your integration
 
 > **Important:** You must add the integration as a connection on **every SDD page** you want to review. Without this, the action will fail with a 404 error. If your SDD lives inside a parent page that already has the connection, child pages inherit it automatically.
+>
+> Only someone with **Full access** on the page can add a connection. When that isn't you, export the page (with its subpages) to markdown in this repo and pass its path as `sdd_markdown_path` (workflow input or config key). The review then reads the file instead of Notion; `notion_sdd_url` is still required, for the links in the output.
 
 ### 2. Add Repository Secrets
 
